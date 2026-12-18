@@ -168,10 +168,6 @@ export function createManagerServer({
   host = '127.0.0.1',
   port = 0,
   webDir,
-  /**
-   * A folder holding another page, served in place of `webDir`'s. Files it lacks still come from `webDir`,
-   * so the tools' icons, the sounds, the API doc and the glasses page stay where every client finds them.
-   */
   pageDir = null,
   version = '0.0.0',
   selfUpdate = null,
@@ -266,8 +262,19 @@ export function createManagerServer({
     res.end(payload);
   }
 
+  const pageRoot = pageDir ? fs.realpathSync.native(pageDir) : null;
+  const hidden = (rel) => rel.split(/[\\/]/).some((part) => part.startsWith('.'));
+
+  function pageFile(rel, done) {
+    fs.realpath.native(path.join(pageRoot, rel), (err, real) => {
+      if (err || !real.startsWith(pageRoot + path.sep)) return done(null);
+      fs.stat(real, (statErr, stat) => done(!statErr && stat.isFile() ? real : null));
+    });
+  }
+
   function serveFile(req, res, file, { cache = false } = {}) {
     const notFound = () => sendJson(res, 404, { error: { code: 'not_found', message: 'not found' } });
+    if (!file) return notFound();
     fs.stat(file, (statErr, stat) => {
       if (statErr || !stat.isFile()) return notFound();
       const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-${policyVersion}"`;
@@ -325,16 +332,13 @@ export function createManagerServer({
     if (file !== root && !file.startsWith(root + path.sep)) {
       throw new HttpError(404, 'not found', 'not_found');
     }
-    if (!pageDir || root !== webDir) return serveFile(req, res, file);
-    const own = path.resolve(pageDir, rel);
-    if (own !== pageDir && !own.startsWith(pageDir + path.sep)) throw new HttpError(404, 'not found', 'not_found');
-    fs.stat(own, (err, stat) => {
-      if (!err && stat.isFile()) return serveFile(req, res, own);
-      // A page of its own may route by path, as /tools/claude: a path with no file extension that neither
-      // folder holds is a place in that page.
-      fs.stat(file, (webErr, webStat) => {
-        if ((webErr || !webStat.isFile()) && !path.extname(rel)) return serveFile(req, res, path.join(pageDir, 'index.html'));
-        serveFile(req, res, file);
+    if (!pageRoot || root !== webDir) return serveFile(req, res, file);
+    if (hidden(rel)) throw new HttpError(404, 'not found', 'not_found');
+    pageFile(rel, (own) => {
+      if (own) return serveFile(req, res, own);
+      fs.stat(file, (err, stat) => {
+        if ((!err && stat.isFile()) || path.extname(rel)) return serveFile(req, res, file);
+        pageFile('index.html', (index) => serveFile(req, res, index));
       });
     });
   }

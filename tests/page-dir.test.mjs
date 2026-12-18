@@ -39,9 +39,42 @@ test('another page is served in place of Agent Guild\'s own, and its paths open 
   // A place in that page: no file extension, and neither folder holds it.
   assert.match(await (await get('/tools/claude')).text(), /Another page/);
   assert.equal((await get('/assets/missing.js')).status, 404);
-  // Nothing outside the two folders is ever read.
   assert.equal((await get('/..%2f..%2fetc%2fpasswd.txt')).status, 404);
-  assert.match(await (await get('/..%2f..%2fetc%2fpasswd')).text(), /^(?!root:)/);
+  assert.equal((await get('/..%2f..%2fetc%2fpasswd')).status, 404);
+});
+
+test('a link in the other page that leads outside it is not followed', { timeout: 10000 }, async (t) => {
+  const dir = page(t);
+  const outside = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'guild-page-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'outside');
+  fs.writeFileSync(path.join(outside, 'index.html'), 'outside');
+  fs.symlinkSync(outside, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.symlinkSync(path.join(dir, 'assets'), path.join(dir, 'inside'), process.platform === 'win32' ? 'junction' : 'dir');
+  if (process.platform !== 'win32') fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(dir, 'leak.txt'));
+  const get = await serve(t, { pageDir: dir });
+  assert.equal((await get('/linked/secret.txt')).status, 404);
+  assert.equal((await get('/leak.txt')).status, 404);
+  assert.equal(await (await get('/inside/app.js')).text(), 'export const other = true;');
+
+  if (process.platform === 'win32') return;
+  fs.rmSync(path.join(dir, 'index.html'));
+  fs.symlinkSync(path.join(outside, 'index.html'), path.join(dir, 'index.html'));
+  assert.match(await (await get('/')).text(), /<title>Agent Guild<\/title>/);
+  assert.equal((await get('/tools/claude')).status, 404);
+});
+
+test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
+  const dir = page(t);
+  fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');
+  fs.writeFileSync(path.join(dir, '.env.local'), 'SECRET=1');
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.writeFileSync(path.join(dir, '.git', 'config'), 'private');
+  fs.writeFileSync(path.join(dir, 'assets', '.map.json'), 'private');
+  const get = await serve(t, { pageDir: dir });
+  for (const route of ['/.env', '/.env.local', '/.git/config', '/assets/.map.json', '/.missing']) {
+    assert.equal((await get(route)).status, 404, route);
+  }
 });
 
 test('what the other page lacks still comes from Agent Guild', { timeout: 10000 }, async (t) => {
@@ -61,18 +94,33 @@ test('without a page folder the manager serves its own page, and unknown paths a
   assert.equal((await get('/tools/claude')).status, 404);
 });
 
-test(`${PAGE_DIR_VAR} must be an absolute folder with an index.html`, (t) => {
+test(`${PAGE_DIR_VAR} must be an absolute folder with an index.html that does not hold the data folder`, (t) => {
   const dir = page(t);
+  const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'guild-page-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const warnings = [];
   const warn = (line) => warnings.push(line);
-  assert.equal(resolvePageDir(undefined, warn), null);
-  assert.equal(resolvePageDir('', warn), null);
+  const resolve = (value, AGENT_GUILD_HOME = home) => resolvePageDir({ AGENT_GUILD_HOME, [PAGE_DIR_VAR]: value }, warn);
+  assert.equal(resolvePageDir({ AGENT_GUILD_HOME: home }, warn), null);
+  assert.equal(resolve(''), null);
   assert.equal(warnings.length, 0);
-  assert.equal(resolvePageDir(dir, warn), dir);
-  assert.equal(resolvePageDir('relative/page', warn), null);
+  assert.equal(resolve(dir), dir);
+  assert.equal(resolve(dir, path.join(dir, 'assets', 'not-made-yet')), null);
+  assert.match(warnings.at(-1), /holds Agent Guild's data folder/);
+  assert.equal(resolve(dir, dir), null);
+  assert.equal(resolve(dir, path.join(dir, 'assets')), null);
+  assert.equal(resolve('relative/page'), null);
   assert.match(warnings.at(-1), /must be an absolute path/);
-  assert.equal(resolvePageDir(path.join(dir, 'assets'), warn), null);
+  assert.equal(resolve(path.join(dir, 'assets')), null);
   assert.match(warnings.at(-1), /has no index\.html/);
-  assert.equal(resolvePageDir(path.join(dir, 'nowhere'), warn), null);
-  assert.equal(warnings.length, 3);
+  assert.equal(resolve(path.join(dir, 'nowhere')), null);
+  assert.equal(warnings.length, 6);
+
+  if (process.platform === 'win32') return;
+  const link = path.join(home, 'page-link');
+  fs.symlinkSync(dir, link);
+  assert.equal(resolve(link), dir);
+  const dataLink = path.join(home, 'data-link');
+  fs.symlinkSync(path.join(dir, 'assets'), dataLink);
+  assert.equal(resolve(dir, dataLink), null);
 });

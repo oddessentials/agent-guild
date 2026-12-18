@@ -39,6 +39,7 @@ import {
   VERSION,
   COMMIT,
   dataDir,
+  dataDirFor,
   ensureDataDir,
   loadOrCreateToken,
   multiplexerStore,
@@ -53,26 +54,28 @@ const rootDir = path.resolve(here, '../..');
 
 const VERSION_REFRESH_MS = 60 * 60 * 1000;
 
-/** The variable that names a folder holding another page for the manager to serve. */
 export const PAGE_DIR_VAR = 'AGENT_GUILD_PAGE_DIR';
 
-/**
- * The folder of another page to serve, or null to serve Agent Guild's own. It must be an absolute path to a
- * folder with an index.html; anything else is refused with a warning, and the manager serves its own page.
- */
-export function resolvePageDir(value = process.env[PAGE_DIR_VAR], warn = console.warn) {
+const realPath = (file) => {
+  try { return fs.realpathSync.native(file); } catch { return path.resolve(file); }
+};
+
+export function resolvePageDir(env = process.env, warn = console.warn) {
+  const value = env[PAGE_DIR_VAR];
   if (value === undefined || value === '') return null;
   const refuse = (why) => {
     warn(`[manager] ${PAGE_DIR_VAR} is ignored: ${why}. Serving Agent Guild's own page.`);
     return null;
   };
   if (!path.isAbsolute(value)) return refuse('it must be an absolute path');
-  const dir = path.resolve(value);
+  const dir = realPath(value);
   try {
     if (!fs.statSync(path.join(dir, 'index.html')).isFile()) return refuse(`${dir} has no index.html`);
   } catch {
     return refuse(`${dir} has no index.html`);
   }
+  const data = realPath(dataDirFor(env, process.platform));
+  if (data === dir || data.startsWith(dir + path.sep)) return refuse(`${dir} holds Agent Guild's data folder`);
   return dir;
 }
 
@@ -80,12 +83,13 @@ export function resolvePageDir(value = process.env[PAGE_DIR_VAR], warn = console
  * `version`, `packageFile`, `github` (GitHub's URLs and client id), `autostart`, `boot` and `execPath` (the Node.js whose folders join PATH) stand in for the real ones in tests.
  * `supervised`: started by the Linux boot service, so systemd starts the next manager after a restart.
  */
-export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, sessionDefaults, version = VERSION, packageFile = PACKAGE_FILE, hermesPluginCommit = COMMIT || process.env[HERMES_PLUGIN_COMMIT_VAR] || null, github: githubOptions = {}, remoteAccess: remoteOptions = {}, autostart = null, boot, supervised = false, execPath = process.execPath, pageDir = resolvePageDir() } = {}) {
+export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, sessionDefaults, version = VERSION, packageFile = PACKAGE_FILE, hermesPluginCommit = COMMIT || process.env[HERMES_PLUGIN_COMMIT_VAR] || null, github: githubOptions = {}, remoteAccess: remoteOptions = {}, autostart = null, boot, supervised = false, execPath = process.execPath, pageDir } = {}) {
   // Validate before creating files, processes or timers, so a typo, or a
   // system node-pty cannot run on, fails startup cleanly.
   loadPty();
   const remoteSettings = loadRemoteAccess(paths.remoteAccess);
   ensureDataDir();
+  if (pageDir === undefined) pageDir = resolvePageDir();
   const token = loadOrCreateToken();
   const baseEnv = await addRuntimePaths(await resolveBaseEnv(), { execPath });
   const environment = new Environment({ env: baseEnv });
