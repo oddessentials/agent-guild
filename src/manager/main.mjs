@@ -53,11 +53,34 @@ const rootDir = path.resolve(here, '../..');
 
 const VERSION_REFRESH_MS = 60 * 60 * 1000;
 
+/** The variable that names a folder holding another page for the manager to serve. */
+export const PAGE_DIR_VAR = 'AGENT_GUILD_PAGE_DIR';
+
+/**
+ * The folder of another page to serve, or null to serve Agent Guild's own. It must be an absolute path to a
+ * folder with an index.html; anything else is refused with a warning, and the manager serves its own page.
+ */
+export function resolvePageDir(value = process.env[PAGE_DIR_VAR], warn = console.warn) {
+  if (value === undefined || value === '') return null;
+  const refuse = (why) => {
+    warn(`[manager] ${PAGE_DIR_VAR} is ignored: ${why}. Serving Agent Guild's own page.`);
+    return null;
+  };
+  if (!path.isAbsolute(value)) return refuse('it must be an absolute path');
+  const dir = path.resolve(value);
+  try {
+    if (!fs.statSync(path.join(dir, 'index.html')).isFile()) return refuse(`${dir} has no index.html`);
+  } catch {
+    return refuse(`${dir} has no index.html`);
+  }
+  return dir;
+}
+
 /**
  * `version`, `packageFile`, `github` (GitHub's URLs and client id), `autostart`, `boot` and `execPath` (the Node.js whose folders join PATH) stand in for the real ones in tests.
  * `supervised`: started by the Linux boot service, so systemd starts the next manager after a restart.
  */
-export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, sessionDefaults, version = VERSION, packageFile = PACKAGE_FILE, hermesPluginCommit = COMMIT || process.env[HERMES_PLUGIN_COMMIT_VAR] || null, github: githubOptions = {}, remoteAccess: remoteOptions = {}, autostart = null, boot, supervised = false, execPath = process.execPath } = {}) {
+export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, sessionDefaults, version = VERSION, packageFile = PACKAGE_FILE, hermesPluginCommit = COMMIT || process.env[HERMES_PLUGIN_COMMIT_VAR] || null, github: githubOptions = {}, remoteAccess: remoteOptions = {}, autostart = null, boot, supervised = false, execPath = process.execPath, pageDir = resolvePageDir() } = {}) {
   // Validate before creating files, processes or timers, so a typo, or a
   // system node-pty cannot run on, fails startup cleanly.
   loadPty();
@@ -200,6 +223,7 @@ export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, 
     host,
     port,
     webDir,
+    pageDir,
     version,
     selfUpdate,
     extraHosts: remoteSettings.config.access.hosts,

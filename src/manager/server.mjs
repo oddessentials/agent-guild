@@ -168,6 +168,11 @@ export function createManagerServer({
   host = '127.0.0.1',
   port = 0,
   webDir,
+  /**
+   * A folder holding another page, served in place of `webDir`'s. Files it lacks still come from `webDir`,
+   * so the tools' icons, the sounds, the API doc and the glasses page stay where every client finds them.
+   */
+  pageDir = null,
   version = '0.0.0',
   selfUpdate = null,
   extraHosts = [],
@@ -320,7 +325,18 @@ export function createManagerServer({
     if (file !== root && !file.startsWith(root + path.sep)) {
       throw new HttpError(404, 'not found', 'not_found');
     }
-    return serveFile(req, res, file);
+    if (!pageDir || root !== webDir) return serveFile(req, res, file);
+    const own = path.resolve(pageDir, rel);
+    if (own !== pageDir && !own.startsWith(pageDir + path.sep)) throw new HttpError(404, 'not found', 'not_found');
+    fs.stat(own, (err, stat) => {
+      if (!err && stat.isFile()) return serveFile(req, res, own);
+      // A page of its own may route by path, as /tools/claude: a path with no file extension that neither
+      // folder holds is a place in that page.
+      fs.stat(file, (webErr, webStat) => {
+        if ((webErr || !webStat.isFile()) && !path.extname(rel)) return serveFile(req, res, path.join(pageDir, 'index.html'));
+        serveFile(req, res, file);
+      });
+    });
   }
 
   async function handleApi(req, res, url) {
