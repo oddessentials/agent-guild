@@ -150,6 +150,10 @@ function environmentResult(environment, method, url, body) {
   return snapshot;
 }
 
+const hidden = (rel) => rel.split(/[\\/]/).some((part) => part.startsWith('.'));
+
+export const insidePage = (root, real) => real.startsWith(root + path.sep) && !hidden(real.slice(root.length + 1));
+
 export function createManagerServer({
   manager,
   registry,
@@ -263,16 +267,16 @@ export function createManagerServer({
   }
 
   const pageRoot = pageDir ? fs.realpathSync.native(pageDir) : null;
-  const hidden = (rel) => rel.split(/[\\/]/).some((part) => part.startsWith('.'));
+  const webIndex = pageRoot ? fs.realpathSync.native(path.join(webDir, 'index.html')) : null;
 
   function pageFile(rel, done) {
     fs.realpath.native(path.join(pageRoot, rel), (err, real) => {
-      if (err || !real.startsWith(pageRoot + path.sep)) return done(null);
+      if (err || !insidePage(pageRoot, real)) return done(null);
       fs.stat(real, (statErr, stat) => done(!statErr && stat.isFile() ? real : null));
     });
   }
 
-  function serveFile(req, res, file, { cache = false } = {}) {
+  function serveFile(req, res, file, { cache = false, name = file } = {}) {
     const notFound = () => sendJson(res, 404, { error: { code: 'not_found', message: 'not found' } });
     if (!file) return notFound();
     fs.stat(file, (statErr, stat) => {
@@ -280,7 +284,7 @@ export function createManagerServer({
       const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-${policyVersion}"`;
       const headers = {
         ...securityHeaders,
-        'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+        'Content-Type': MIME[path.extname(name).toLowerCase()] || 'application/octet-stream',
         'Cache-Control': cache ? 'public, max-age=3600' : 'no-cache',
         ETag: etag,
       };
@@ -335,10 +339,13 @@ export function createManagerServer({
     if (!pageRoot || root !== webDir) return serveFile(req, res, file);
     if (hidden(rel)) throw new HttpError(404, 'not found', 'not_found');
     pageFile(rel, (own) => {
-      if (own) return serveFile(req, res, own);
-      fs.stat(file, (err, stat) => {
-        if ((!err && stat.isFile()) || path.extname(rel)) return serveFile(req, res, file);
-        pageFile('index.html', (index) => serveFile(req, res, index));
+      if (own) return serveFile(req, res, own, { name: rel });
+      fs.realpath.native(file, (err, real) => {
+        if (real === webIndex) return serveFile(req, res, null);
+        fs.stat(file, (statErr, stat) => {
+          if ((!statErr && stat.isFile()) || path.extname(rel)) return serveFile(req, res, file);
+          pageFile('index.html', (index) => serveFile(req, res, index, { name: 'index.html' }));
+        });
       });
     });
   }

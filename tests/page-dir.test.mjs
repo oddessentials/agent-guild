@@ -60,8 +60,30 @@ test('a link in the other page that leads outside it is not followed', { timeout
   if (process.platform === 'win32') return;
   fs.rmSync(path.join(dir, 'index.html'));
   fs.symlinkSync(path.join(outside, 'index.html'), path.join(dir, 'index.html'));
-  assert.match(await (await get('/')).text(), /<title>Agent Guild<\/title>/);
+  for (const route of ['/', '/index.html', '/index.html/', '/INDEX.HTML', '/assets%2f..%2findex.html', '/tools/claude']) {
+    assert.equal((await get(route)).status, 404, route);
+  }
+  fs.rmSync(path.join(dir, 'index.html'));
+  assert.equal((await get('/')).status, 404);
   assert.equal((await get('/tools/claude')).status, 404);
+  assert.equal(await (await get('/assets/app.js')).text(), 'export const other = true;');
+  assert.equal((await get('/glasses.html')).status, 200);
+});
+
+test('a linked file in the other page keeps the type of the name it was asked for by', { skip: process.platform === 'win32', timeout: 10000 }, async (t) => {
+  const dir = page(t);
+  fs.mkdirSync(path.join(dir, 'build'));
+  fs.writeFileSync(path.join(dir, 'build', 'index-abc123'), '<!doctype html><title>Built page</title>');
+  fs.rmSync(path.join(dir, 'index.html'));
+  fs.symlinkSync(path.join(dir, 'build', 'index-abc123'), path.join(dir, 'index.html'));
+  fs.symlinkSync(path.join(dir, 'assets', 'app.js'), path.join(dir, 'data.json'));
+  const get = await serve(t, { pageDir: dir });
+  for (const route of ['/', '/index.html', '/tools/claude']) {
+    const res = await get(route);
+    assert.match(res.headers.get('content-type'), /^text\/html/, route);
+    assert.match(await res.text(), /Built page/, route);
+  }
+  assert.match((await get('/data.json')).headers.get('content-type'), /^application\/json/);
 });
 
 test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
@@ -71,10 +93,16 @@ test('hidden files and folders in the other page are not served', { timeout: 100
   fs.mkdirSync(path.join(dir, '.git'));
   fs.writeFileSync(path.join(dir, '.git', 'config'), 'private');
   fs.writeFileSync(path.join(dir, 'assets', '.map.json'), 'private');
+  fs.symlinkSync(path.join(dir, '.git'), path.join(dir, 'repo'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.mkdirSync(path.join(dir, '.cache', 'public'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.cache', 'public', 'app.js'), 'private');
+  fs.symlinkSync(path.join(dir, '.cache', 'public'), path.join(dir, 'public'), process.platform === 'win32' ? 'junction' : 'dir');
+  if (process.platform !== 'win32') fs.symlinkSync(path.join(dir, '.env'), path.join(dir, 'env.txt'));
   const get = await serve(t, { pageDir: dir });
-  for (const route of ['/.env', '/.env.local', '/.git/config', '/assets/.map.json', '/.missing']) {
+  for (const route of ['/.env', '/.env.local', '/.git/config', '/assets/.map.json', '/.missing', '/public/app.js', '/env.txt']) {
     assert.equal((await get(route)).status, 404, route);
   }
+  assert.match(await (await get('/repo/config')).text(), /Another page/);
 });
 
 test('what the other page lacks still comes from Agent Guild', { timeout: 10000 }, async (t) => {
@@ -123,4 +151,26 @@ test(`${PAGE_DIR_VAR} must be an absolute folder with an index.html that does no
   const dataLink = path.join(home, 'data-link');
   fs.symlinkSync(path.join(dir, 'assets'), dataLink);
   assert.equal(resolve(dir, dataLink), null);
+  const volume = '/System/Volumes/Data';
+  if (process.platform === 'darwin' && fs.existsSync(volume + dir)) {
+    assert.equal(resolve(volume + dir, path.join(dir, 'assets')), null);
+    assert.equal(resolve(dir, path.join(volume + dir, 'assets')), null);
+    assert.match(warnings.at(-1), /holds Agent Guild's data folder/);
+  }
+
+  const relink = (target) => {
+    fs.unlinkSync(path.join(dir, 'index.html'));
+    fs.symlinkSync(target, path.join(dir, 'index.html'));
+    return resolve(dir);
+  };
+  fs.writeFileSync(path.join(home, 'index.html'), 'outside');
+  fs.writeFileSync(path.join(dir, '.index.html'), 'hidden');
+  fs.writeFileSync(path.join(dir, 'assets', 'built'), 'inside');
+  assert.equal(relink(path.join(home, 'index.html')), null);
+  assert.match(warnings.at(-1), /index\.html is a link to a hidden file or out of the folder/);
+  assert.equal(relink(path.join(dir, '.index.html')), null);
+  assert.equal(relink(path.join(dir, 'assets')), null);
+  assert.match(warnings.at(-1), /has no index\.html/);
+  assert.equal(relink(path.join(dir, 'missing')), null);
+  assert.equal(relink(path.join(dir, 'assets', 'built')), dir);
 });

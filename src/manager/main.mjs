@@ -15,7 +15,7 @@ import { ModelStats } from './model-stats.mjs';
 import { NewsFeed } from './news.mjs';
 import { Changelog } from './changelog.mjs';
 import { GitHub } from './github.mjs';
-import { createManagerServer } from './server.mjs';
+import { createManagerServer, insidePage } from './server.mjs';
 import { YardArt } from './yard-art.mjs';
 import { YardWorlds } from './yard-worlds.mjs';
 import { YardPieces } from './yard-pieces.mjs';
@@ -69,13 +69,23 @@ export function resolvePageDir(env = process.env, warn = console.warn) {
   };
   if (!path.isAbsolute(value)) return refuse('it must be an absolute path');
   const dir = realPath(value);
+  let index;
   try {
-    if (!fs.statSync(path.join(dir, 'index.html')).isFile()) return refuse(`${dir} has no index.html`);
+    index = fs.realpathSync.native(path.join(dir, 'index.html'));
+    if (!fs.statSync(index).isFile()) return refuse(`${dir} has no index.html`);
   } catch {
     return refuse(`${dir} has no index.html`);
   }
-  const data = realPath(dataDirFor(env, process.platform));
-  if (data === dir || data.startsWith(dir + path.sep)) return refuse(`${dir} holds Agent Guild's data folder`);
+  if (!insidePage(dir, index)) return refuse(`${dir}'s index.html is a link to a hidden file or out of the folder`);
+  const page = fs.statSync(dir, { bigint: true });
+  let data = dataDirFor(env, process.platform);
+  while (!fs.existsSync(data) && path.dirname(data) !== data) data = path.dirname(data);
+  for (let at = realPath(data), up; ; at = up) {
+    const stat = fs.statSync(at, { bigint: true, throwIfNoEntry: false });
+    if (stat && stat.dev === page.dev && stat.ino === page.ino) return refuse(`${dir} holds Agent Guild's data folder`);
+    up = path.dirname(at);
+    if (up === at) break;
+  }
   return dir;
 }
 
@@ -83,13 +93,13 @@ export function resolvePageDir(env = process.env, warn = console.warn) {
  * `version`, `packageFile`, `github` (GitHub's URLs and client id), `autostart`, `boot` and `execPath` (the Node.js whose folders join PATH) stand in for the real ones in tests.
  * `supervised`: started by the Linux boot service, so systemd starts the next manager after a restart.
  */
-export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, sessionDefaults, version = VERSION, packageFile = PACKAGE_FILE, hermesPluginCommit = COMMIT || process.env[HERMES_PLUGIN_COMMIT_VAR] || null, github: githubOptions = {}, remoteAccess: remoteOptions = {}, autostart = null, boot, supervised = false, execPath = process.execPath, pageDir } = {}) {
+export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, sessionDefaults, version = VERSION, packageFile = PACKAGE_FILE, hermesPluginCommit = COMMIT || process.env[HERMES_PLUGIN_COMMIT_VAR] || null, github: githubOptions = {}, remoteAccess: remoteOptions = {}, autostart = null, boot, supervised = false, execPath = process.execPath } = {}) {
   // Validate before creating files, processes or timers, so a typo, or a
   // system node-pty cannot run on, fails startup cleanly.
   loadPty();
   const remoteSettings = loadRemoteAccess(paths.remoteAccess);
   ensureDataDir();
-  if (pageDir === undefined) pageDir = resolvePageDir();
+  const pageDir = resolvePageDir();
   const token = loadOrCreateToken();
   const baseEnv = await addRuntimePaths(await resolveBaseEnv(), { execPath });
   const environment = new Environment({ env: baseEnv });
