@@ -349,17 +349,41 @@ test('the Windows install test gives each operation 3 minutes, refuses to instal
 
 // The CI step runs under pwsh, and the wait must come back the moment the process exits, whatever it leaves behind.
 const pwsh = process.platform === 'win32' && (() => { try { return execFileSync('where.exe', ['pwsh'], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/)[0].trim(); } catch { return null; } })();
-test('wait-process.ps1 returns the exit code once the process exits though a descendant keeps running, and fails a stuck process within its limit', { skip: !pwsh && 'needs pwsh on Windows' }, () => {
-  const script = path.resolve('tests/package/wait-process.ps1');
-  const run = (body) => {
-    const started = Date.now();
-    try {
-      const stdout = execFileSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', body], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
-      return { code: 0, stdout, seconds: (Date.now() - started) / 1000 };
-    } catch (err) {
-      return { code: err.status, stdout: `${err.stdout}${err.stderr}`, seconds: (Date.now() - started) / 1000 };
+const waitScript = path.resolve('tests/package/wait-process.ps1');
+const runPwsh = (body) => {
+  const started = Date.now();
+  try {
+    const stdout = execFileSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', body], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    return { code: 0, stdout, seconds: (Date.now() - started) / 1000 };
+  } catch (err) {
+    return { code: err.status, stdout: `${err.stdout}${err.stderr}`, seconds: (Date.now() - started) / 1000 };
+  }
+};
+
+test('wait-process.ps1 leaves alone an older process that carries the stuck one\'s id as its parent', { skip: !pwsh && 'needs pwsh on Windows' }, () => {
+  const stuck = runPwsh(`$decoy = Start-Process -PassThru -WindowStyle Hidden -FilePath ping.exe -ArgumentList '-n 90 127.0.0.1'
+    $p = Start-Process -PassThru -WindowStyle Hidden -FilePath ping.exe -ArgumentList '-n 90 127.0.0.1'
+    function Get-CimInstance {
+      CimCmdlets\\Get-CimInstance @args | ForEach-Object {
+        if ($_.ProcessId -eq $decoy.Id) { $_ | Select-Object Name, ProcessId, @{ n = 'ParentProcessId'; e = { [uint32]$p.Id } }, CreationDate, CommandLine } else { $_ }
+      }
     }
-  };
+    try { & '${waitScript}' -Process $p -Name 'Setup' -Seconds 2 } catch { "thrown: $($_.Exception.Message)" }
+    Start-Sleep -Seconds 1
+    "stuck=$($p.Id) alive=$([bool](Get-Process -Id $p.Id -ErrorAction SilentlyContinue))"
+    "decoy=$($decoy.Id) alive=$([bool](Get-Process -Id $decoy.Id -ErrorAction SilentlyContinue))"
+    Stop-Process -Id $decoy.Id -Force -ErrorAction SilentlyContinue`);
+  assert.equal(stuck.code, 0, stuck.stdout);
+  const [, stuckId] = stuck.stdout.match(/stuck=(\d+) alive=False/) || [];
+  const [, decoyId] = stuck.stdout.match(/decoy=(\d+) alive=True/) || [];
+  assert.ok(stuckId, `the stuck process was stopped: ${stuck.stdout}`);
+  assert.ok(decoyId, `the older process was left running: ${stuck.stdout}`);
+  assert.match(stuck.stdout, new RegExp(`processes under Setup\\r?\\n\\s+PING\\.EXE ${stuckId}, parent \\d+`, 'i'), 'the stuck process is listed first');
+  assert.doesNotMatch(stuck.stdout, new RegExp(`PING\\.EXE ${decoyId}, parent`, 'i'), 'the older process is not listed under it');
+});
+
+test('wait-process.ps1 returns the exit code once the process exits though a descendant keeps running, and fails a stuck process within its limit', { skip: !pwsh && 'needs pwsh on Windows' }, () => {
+  const script = waitScript, run = runPwsh;
   // cmd exits with 7 at once and leaves a ping of its own running for 40 s.
   const exited = run(`$p = Start-Process -PassThru -WindowStyle Hidden -FilePath cmd.exe -ArgumentList '/d /c "start /b ping -n 40 127.0.0.1 > nul & exit /b 7"'
     $code = & '${script}' -Process $p -Name 'cmd' -Seconds 30

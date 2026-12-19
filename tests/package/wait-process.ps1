@@ -20,11 +20,14 @@ if ($Log -and (Test-Path -LiteralPath $Log)) {
   Get-Content -LiteralPath $Log -Tail 60 | ForEach-Object { Write-Host "  $_" }
 }
 $all = Get-CimInstance Win32_Process
-$ids = @([uint32]$Process.Id)
+$root = [uint32]$Process.Id
+$born = @{ $root = $Process.StartTime }
+$all | Where-Object { $_.ProcessId -eq $root -and $_.CreationDate } | ForEach-Object { $born[$root] = $_.CreationDate }
 do {
-  $more = @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId })
-  if ($more) { $ids += $more.ProcessId }
+  $more = @($all | Where-Object { $born.ContainsKey($_.ParentProcessId) -and -not $born.ContainsKey($_.ProcessId) -and $_.CreationDate -and $_.CreationDate -ge $born[$_.ParentProcessId] })
+  foreach ($one in $more) { $born[$one.ProcessId] = $one.CreationDate }
 } while ($more)
+$ids = @($born.Keys)
 Write-Host "---- processes under $Name"
 $all | Where-Object { $ids -contains $_.ProcessId } | Sort-Object CreationDate | ForEach-Object {
   $started = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('HH:mm:ss') } else { '?' }
