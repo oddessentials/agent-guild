@@ -139,21 +139,26 @@ test('a file whose real path cannot be found is not served from either folder', 
   fs.realpath.native = native;
 
   if (process.platform === 'win32') return;
-  const cwd = process.cwd(), part = 'd'.repeat(200), links = [];
-  t.after(() => process.chdir(cwd));
-  process.chdir(dir);
-  for (let depth = 0; depth < 22; depth += 1) {
-    fs.mkdirSync(part);
-    fs.symlinkSync(part, `s${depth}`);
-    links.push(`s${depth}`);
-    process.chdir(part);
+  const part = 'd'.repeat(200), dirs = [];
+  let parent = dir;
+  try {
+    for (let depth = 0; depth < 22; depth += 1) {
+      const child = path.join(parent, part);
+      fs.mkdirSync(child);
+      dirs.push(child);
+      parent = path.join(parent, `s${depth}`);
+      fs.symlinkSync(part, parent);
+    }
+    fs.mkdirSync(path.join(parent, '.git'));
+    fs.writeFileSync(path.join(parent, '.git', 'config.txt'), 'private');
+    fs.symlinkSync('.git', path.join(parent, 'repo'));
+    const far = await get(`/${path.relative(dir, parent)}/repo/config.txt`);
+    assert.equal(far.status, 404);
+  } finally {
+    // Node 22 exceeds the path limit when removing the whole tree from the root.
+    // Remove each directory through its parent's short links, deepest first.
+    for (const child of dirs.reverse()) fs.rmSync(child, { recursive: true, force: true });
   }
-  fs.mkdirSync('.git');
-  fs.writeFileSync(path.join('.git', 'config.txt'), 'private');
-  fs.symlinkSync('.git', 'repo');
-  process.chdir(cwd);
-  const far = await get(`/${links.join('/')}/repo/config.txt`);
-  assert.equal(far.status, 404);
 });
 
 test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
