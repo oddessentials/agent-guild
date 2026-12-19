@@ -270,9 +270,9 @@ export function createManagerServer({
   const webRoot = pageRoot ? fs.realpathSync.native(webDir) : null;
   const webIndex = pageRoot ? fs.realpathSync.native(path.join(webRoot, 'index.html')) : null;
 
-  function pageFile(rel, done) {
-    fs.realpath.native(path.join(pageRoot, rel), (err, real) => {
-      if (err || !insidePage(pageRoot, real)) return done(null);
+  function pageFile(root, rel, done) {
+    fs.realpath.native(path.join(root, rel), (err, real) => {
+      if (err || !insidePage(root, real)) return done(null);
       fs.stat(real, (statErr, stat) => done(!statErr && stat.isFile() ? real : null));
     });
   }
@@ -339,14 +339,12 @@ export function createManagerServer({
     }
     if (!pageRoot || root !== webDir) return serveFile(req, res, file);
     if (hidden(rel)) throw new HttpError(404, 'not found', 'not_found');
-    pageFile(rel, (own) => {
+    pageFile(pageRoot, rel, (own) => {
       if (own) return serveFile(req, res, own, { name: rel });
-      fs.realpath.native(file, (err, real) => {
-        if (!err && (real === webIndex || !insidePage(webRoot, real))) return serveFile(req, res, null);
-        fs.stat(file, (statErr, stat) => {
-          if ((!statErr && stat.isFile()) || path.extname(rel)) return serveFile(req, res, file);
-          pageFile('index.html', (index) => serveFile(req, res, index, { name: 'index.html' }));
-        });
+      pageFile(webRoot, rel, (web) => {
+        if (web && web !== webIndex) return serveFile(req, res, web, { name: rel });
+        if (web || path.extname(rel)) return serveFile(req, res, null);
+        pageFile(pageRoot, 'index.html', (index) => serveFile(req, res, index, { name: 'index.html' }));
       });
     });
   }

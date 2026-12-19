@@ -124,6 +124,38 @@ test('a page folder that overlaps Agent Guild\'s own does not open its links thr
   assert.equal(await (await outer('/icon.txt')).text(), 'icon');
 });
 
+test('a file whose real path cannot be found is not served from either folder', { timeout: 10000 }, async (t) => {
+  const dir = page(t);
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.writeFileSync(path.join(dir, '.git', 'config.txt'), 'private');
+  fs.symlinkSync(path.join(dir, '.git'), path.join(dir, 'repo'), process.platform === 'win32' ? 'junction' : 'dir');
+  const get = await serve(t, { webDir: dir, pageDir: dir });
+  const native = fs.realpath.native;
+  t.after(() => { fs.realpath.native = native; });
+  fs.realpath.native = (file, done) => (String(file).includes('repo') ? done(Object.assign(new Error('EIO'), { code: 'EIO' })) : native(file, done));
+  assert.equal((await get('/repo/config.txt')).status, 404);
+  assert.match(await (await get('/repo/config')).text(), /Another page/);
+  assert.equal(await (await get('/assets/app.js')).text(), 'export const other = true;');
+  fs.realpath.native = native;
+
+  if (process.platform === 'win32') return;
+  const cwd = process.cwd(), part = 'd'.repeat(200), links = [];
+  t.after(() => process.chdir(cwd));
+  process.chdir(dir);
+  for (let depth = 0; depth < 22; depth += 1) {
+    fs.mkdirSync(part);
+    fs.symlinkSync(part, `s${depth}`);
+    links.push(`s${depth}`);
+    process.chdir(part);
+  }
+  fs.mkdirSync('.git');
+  fs.writeFileSync(path.join('.git', 'config.txt'), 'private');
+  fs.symlinkSync('.git', 'repo');
+  process.chdir(cwd);
+  const far = await get(`/${links.join('/')}/repo/config.txt`);
+  assert.equal(far.status, 404);
+});
+
 test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
   const dir = page(t);
   fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');
