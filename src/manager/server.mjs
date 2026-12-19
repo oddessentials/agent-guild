@@ -150,6 +150,10 @@ function environmentResult(environment, method, url, body) {
   return snapshot;
 }
 
+const hidden = (rel) => rel.split(/[\\/]/).some((part) => part.startsWith('.'));
+
+export const insidePage = (root, real) => real.startsWith(root + path.sep) && !hidden(real.slice(root.length + 1));
+
 export function createManagerServer({
   manager,
   registry,
@@ -168,6 +172,7 @@ export function createManagerServer({
   host = '127.0.0.1',
   port = 0,
   webDir,
+  page = null,
   version = '0.0.0',
   selfUpdate = null,
   extraHosts = [],
@@ -261,14 +266,24 @@ export function createManagerServer({
     res.end(payload);
   }
 
-  function serveFile(req, res, file, { cache = false } = {}) {
+  const { root: pageRoot = null, webRoot = null, webIndex = null } = page || {};
+
+  function pageFile(root, rel, done) {
+    fs.realpath.native(path.join(root, rel), (err, real) => {
+      if (err || !insidePage(root, real)) return done(null);
+      fs.stat(real, (statErr, stat) => done(!statErr && stat.isFile() ? real : null));
+    });
+  }
+
+  function serveFile(req, res, file, { cache = false, name = file } = {}) {
     const notFound = () => sendJson(res, 404, { error: { code: 'not_found', message: 'not found' } });
+    if (!file) return notFound();
     fs.stat(file, (statErr, stat) => {
       if (statErr || !stat.isFile()) return notFound();
       const etag = `W/"${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}-${policyVersion}"`;
       const headers = {
         ...securityHeaders,
-        'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+        'Content-Type': MIME[path.extname(name).toLowerCase()] || 'application/octet-stream',
         'Cache-Control': cache ? 'public, max-age=3600' : 'no-cache',
         ETag: etag,
       };
@@ -320,7 +335,16 @@ export function createManagerServer({
     if (file !== root && !file.startsWith(root + path.sep)) {
       throw new HttpError(404, 'not found', 'not_found');
     }
-    return serveFile(req, res, file);
+    if (!pageRoot || root !== webDir) return serveFile(req, res, file);
+    if (hidden(rel)) throw new HttpError(404, 'not found', 'not_found');
+    pageFile(pageRoot, rel, (own) => {
+      if (own) return serveFile(req, res, own, { name: rel });
+      pageFile(webRoot, rel, (web) => {
+        if (web && web !== webIndex) return serveFile(req, res, web, { name: rel });
+        if (web || path.extname(rel)) return serveFile(req, res, null);
+        pageFile(pageRoot, 'index.html', (index) => serveFile(req, res, index, { name: 'index.html' }));
+      });
+    });
   }
 
   async function handleApi(req, res, url) {

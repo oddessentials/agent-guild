@@ -15,7 +15,7 @@ import { ModelStats } from './model-stats.mjs';
 import { NewsFeed } from './news.mjs';
 import { Changelog } from './changelog.mjs';
 import { GitHub } from './github.mjs';
-import { createManagerServer } from './server.mjs';
+import { createManagerServer, insidePage } from './server.mjs';
 import { YardArt } from './yard-art.mjs';
 import { YardWorlds } from './yard-worlds.mjs';
 import { YardPieces } from './yard-pieces.mjs';
@@ -39,6 +39,7 @@ import {
   VERSION,
   COMMIT,
   dataDir,
+  dataDirFor,
   ensureDataDir,
   loadOrCreateToken,
   multiplexerStore,
@@ -53,6 +54,54 @@ const rootDir = path.resolve(here, '../..');
 
 const VERSION_REFRESH_MS = 60 * 60 * 1000;
 
+export const PAGE_DIR_VAR = 'AGENT_GUILD_PAGE_DIR';
+
+export function resolvePageDir(env = process.env, warn = console.warn) {
+  const value = env[PAGE_DIR_VAR];
+  if (value === undefined || value === '') return null;
+  const refuse = (why) => {
+    warn(`[manager] ${PAGE_DIR_VAR} is ignored: ${why}. Serving Agent Guild's own page.`);
+    return null;
+  };
+  if (!path.isAbsolute(value)) return refuse('it must be an absolute path');
+  let dir, index;
+  try {
+    dir = fs.realpathSync.native(value);
+  } catch {
+    return refuse(`${value} cannot be found`);
+  }
+  try {
+    index = fs.realpathSync.native(path.join(dir, 'index.html'));
+    if (!fs.statSync(index).isFile()) return refuse(`${dir} has no index.html`);
+  } catch {
+    return refuse(`${dir} has no index.html`);
+  }
+  if (!insidePage(dir, index)) return refuse(`${dir}'s index.html is a link to a hidden file or out of the folder`);
+  const page = fs.statSync(dir, { bigint: true });
+  let data = dataDirFor(env, process.platform);
+  while (!fs.existsSync(data) && path.dirname(data) !== data) data = path.dirname(data);
+  try {
+    data = fs.realpathSync.native(data);
+  } catch {
+    return refuse(`Agent Guild's data folder cannot be found`);
+  }
+  for (let at = data, up; ; at = up) {
+    const stat = fs.statSync(at, { bigint: true, throwIfNoEntry: false });
+    if (stat && stat.dev === page.dev && stat.ino === page.ino) return refuse(`${dir} holds Agent Guild's data folder`);
+    up = path.dirname(at);
+    if (up === at) break;
+  }
+  return dir;
+}
+
+export function resolvePage(webDir, env = process.env, warn = console.warn) {
+  if (!env[PAGE_DIR_VAR]) return null;
+  const webRoot = fs.realpathSync.native(webDir);
+  const webIndex = fs.realpathSync.native(path.join(webRoot, 'index.html'));
+  const root = resolvePageDir(env, warn);
+  return root && { root, webRoot, webIndex };
+}
+
 /**
  * `version`, `packageFile`, `github` (GitHub's URLs and client id), `autostart`, `boot` and `execPath` (the Node.js whose folders join PATH) stand in for the real ones in tests.
  * `supervised`: started by the Linux boot service, so systemd starts the next manager after a restart.
@@ -63,11 +112,12 @@ export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, 
   loadPty();
   const remoteSettings = loadRemoteAccess(paths.remoteAccess);
   ensureDataDir();
+  const webDir = path.join(rootDir, 'web');
+  const page = resolvePage(webDir);
   const token = loadOrCreateToken();
   const baseEnv = await addRuntimePaths(await resolveBaseEnv(), { execPath });
   const environment = new Environment({ env: baseEnv });
   const remoteAccess = new RemoteAccess({ file: paths.remoteAccess, env: baseEnv, loaded: remoteSettings, ...remoteOptions });
-  const webDir = path.join(rootDir, 'web');
   // The hooks in examples/ call `agent-guild-report` by name; these shims
   // make that name resolve inside every session. Regenerated at each start
   // because the Node.js path can change between runs.
@@ -200,6 +250,7 @@ export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, 
     host,
     port,
     webDir,
+    page,
     version,
     selfUpdate,
     extraHosts: remoteSettings.config.access.hosts,

@@ -21,6 +21,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // delete through; nothing here is about that.
 const home = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agent-guild-test-'));
 process.env.AGENT_GUILD_HOME = home;
+delete process.env.AGENT_GUILD_PAGE_DIR;
 // A home of the tests' own: copies of coding tools installed in the developer's home must not change a result.
 const userHome = path.join(home, 'user-home');
 fs.mkdirSync(userHome);
