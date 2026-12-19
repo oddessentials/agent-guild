@@ -56,10 +56,6 @@ const VERSION_REFRESH_MS = 60 * 60 * 1000;
 
 export const PAGE_DIR_VAR = 'AGENT_GUILD_PAGE_DIR';
 
-const realPath = (file) => {
-  try { return fs.realpathSync.native(file); } catch { return path.resolve(file); }
-};
-
 export function resolvePageDir(env = process.env, warn = console.warn) {
   const value = env[PAGE_DIR_VAR];
   if (value === undefined || value === '') return null;
@@ -68,8 +64,12 @@ export function resolvePageDir(env = process.env, warn = console.warn) {
     return null;
   };
   if (!path.isAbsolute(value)) return refuse('it must be an absolute path');
-  const dir = realPath(value);
-  let index;
+  let dir, index;
+  try {
+    dir = fs.realpathSync.native(value);
+  } catch {
+    return refuse(`${value} cannot be found`);
+  }
   try {
     index = fs.realpathSync.native(path.join(dir, 'index.html'));
     if (!fs.statSync(index).isFile()) return refuse(`${dir} has no index.html`);
@@ -80,7 +80,12 @@ export function resolvePageDir(env = process.env, warn = console.warn) {
   const page = fs.statSync(dir, { bigint: true });
   let data = dataDirFor(env, process.platform);
   while (!fs.existsSync(data) && path.dirname(data) !== data) data = path.dirname(data);
-  for (let at = realPath(data), up; ; at = up) {
+  try {
+    data = fs.realpathSync.native(data);
+  } catch {
+    return refuse(`Agent Guild's data folder cannot be found`);
+  }
+  for (let at = data, up; ; at = up) {
     const stat = fs.statSync(at, { bigint: true, throwIfNoEntry: false });
     if (stat && stat.dev === page.dev && stat.ino === page.ino) return refuse(`${dir} holds Agent Guild's data folder`);
     up = path.dirname(at);

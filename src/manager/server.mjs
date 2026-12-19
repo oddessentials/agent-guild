@@ -266,7 +266,7 @@ export function createManagerServer({
     res.end(payload);
   }
 
-  const pageRoot = pageDir ? fs.realpathSync.native(pageDir) : null;
+  const pageRoot = pageDir;
   const webRoot = pageRoot ? fs.realpathSync.native(webDir) : null;
   const webIndex = pageRoot ? fs.realpathSync.native(path.join(webRoot, 'index.html')) : null;
 

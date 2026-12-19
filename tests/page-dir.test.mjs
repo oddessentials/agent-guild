@@ -20,6 +20,27 @@ function page(t) {
   return dir;
 }
 
+function deepFolder(dir) {
+  const part = 'd'.repeat(200), dirs = [];
+  let parent = dir;
+  // Node 22 exceeds the path limit when removing the whole tree from the root.
+  // Remove each directory through its parent's short links, deepest first.
+  const remove = () => { for (const child of dirs.reverse()) fs.rmSync(child, { recursive: true, force: true }); };
+  try {
+    for (let depth = 0; depth < 22; depth += 1) {
+      const child = path.join(parent, part);
+      fs.mkdirSync(child);
+      dirs.push(child);
+      parent = path.join(parent, `s${depth}`);
+      fs.symlinkSync(part, parent);
+    }
+  } catch (err) {
+    remove();
+    throw err;
+  }
+  return { parent, remove };
+}
+
 async function serve(t, options) {
   const manager = Object.assign(new EventEmitter(), { list: () => [], refreshMultiplexers: async () => {} });
   const registry = Object.assign(new EventEmitter(), { warnings: [] });
@@ -139,26 +160,34 @@ test('a file whose real path cannot be found is not served from either folder', 
   fs.realpath.native = native;
 
   if (process.platform === 'win32') return;
-  const part = 'd'.repeat(200), dirs = [];
-  let parent = dir;
+  const { parent, remove } = deepFolder(dir);
   try {
-    for (let depth = 0; depth < 22; depth += 1) {
-      const child = path.join(parent, part);
-      fs.mkdirSync(child);
-      dirs.push(child);
-      parent = path.join(parent, `s${depth}`);
-      fs.symlinkSync(part, parent);
-    }
     fs.mkdirSync(path.join(parent, '.git'));
     fs.writeFileSync(path.join(parent, '.git', 'config.txt'), 'private');
     fs.symlinkSync('.git', path.join(parent, 'repo'));
     const far = await get(`/${path.relative(dir, parent)}/repo/config.txt`);
     assert.equal(far.status, 404);
   } finally {
-    // Node 22 exceeds the path limit when removing the whole tree from the root.
-    // Remove each directory through its parent's short links, deepest first.
-    for (const child of dirs.reverse()) fs.rmSync(child, { recursive: true, force: true });
+    remove();
   }
+});
+
+test('a page folder replaced after it was accepted serves nothing of what replaced it', { timeout: 10000 }, async (t) => {
+  const dir = page(t), moved = `${dir}-moved`;
+  const other = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'guild-page-other-'));
+  t.after(() => { for (const folder of [moved, other]) fs.rmSync(folder, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(other, 'index.html'), '<!doctype html><title>Replacement</title>');
+  fs.writeFileSync(path.join(other, 'secret.txt'), 'replacement');
+  fs.mkdirSync(path.join(other, 'assets'));
+  fs.writeFileSync(path.join(other, 'assets', 'app.js'), 'replacement');
+  fs.renameSync(dir, moved);
+  fs.symlinkSync(other, dir, process.platform === 'win32' ? 'junction' : 'dir');
+  const get = await serve(t, { pageDir: dir });
+  for (const route of ['/', '/index.html', '/secret.txt', '/assets/app.js', '/tools/claude']) {
+    assert.equal((await get(route)).status, 404, route);
+  }
+  assert.equal((await get('/glasses.html')).status, 200);
+  assert.equal((await get('/videos.json')).status, 200);
 });
 
 test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
@@ -248,4 +277,16 @@ test(`${PAGE_DIR_VAR} must be an absolute folder with an index.html that does no
   assert.match(warnings.at(-1), /has no index\.html/);
   assert.equal(relink(path.join(dir, 'missing')), null);
   assert.equal(relink(path.join(dir, 'assets', 'built')), dir);
+
+  assert.equal(resolve(`${dir}${path.sep}missing${path.sep}..`), null);
+  assert.match(warnings.at(-1), /cannot be found/);
+  const { parent, remove } = deepFolder(dir);
+  try {
+    const farLink = path.join(home, 'far-link');
+    fs.symlinkSync(parent, farLink);
+    assert.equal(resolve(dir, farLink), null);
+    assert.match(warnings.at(-1), /data folder cannot be found/);
+  } finally {
+    remove();
+  }
 });
