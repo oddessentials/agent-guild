@@ -86,6 +86,44 @@ test('a linked file in the other page keeps the type of the name it was asked fo
   assert.match((await get('/data.json')).headers.get('content-type'), /^application\/json/);
 });
 
+test('a page folder that overlaps Agent Guild\'s own does not open its links through the files it lacks', { timeout: 10000 }, async (t) => {
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  const outside = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'guild-page-outside-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'outside');
+  const links = (dir) => {
+    fs.mkdirSync(path.join(dir, '.git'));
+    fs.writeFileSync(path.join(dir, '.git', 'config.txt'), 'private');
+    fs.symlinkSync(outside, path.join(dir, 'linked'), kind);
+    fs.symlinkSync(path.join(dir, '.git'), path.join(dir, 'repo'), kind);
+    if (process.platform !== 'win32') fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(dir, 'leak.txt'));
+  };
+  const refused = async (get, at) => {
+    for (const route of ['/linked/secret.txt', '/repo/config.txt', '/leak.txt']) assert.equal((await get(at + route)).status, 404, at + route);
+  };
+
+  const same = page(t);
+  links(same);
+  await refused(await serve(t, { webDir: same, pageDir: same }), '');
+
+  const web = page(t), within = path.join(web, 'custom');
+  fs.mkdirSync(within);
+  fs.writeFileSync(path.join(within, 'index.html'), '<!doctype html><title>Within</title>');
+  links(within);
+  const inner = await serve(t, { webDir: web, pageDir: within });
+  await refused(inner, '/custom');
+  assert.equal(await (await inner('/assets/app.js')).text(), 'export const other = true;');
+
+  const holder = page(t), held = path.join(holder, 'web');
+  fs.mkdirSync(held);
+  fs.writeFileSync(path.join(held, 'index.html'), '<!doctype html><title>Held</title>');
+  fs.writeFileSync(path.join(held, 'icon.txt'), 'icon');
+  links(held);
+  const outer = await serve(t, { webDir: held, pageDir: holder });
+  await refused(outer, '');
+  assert.equal(await (await outer('/icon.txt')).text(), 'icon');
+});
+
 test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
   const dir = page(t);
   fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');

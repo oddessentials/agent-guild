@@ -267,7 +267,8 @@ export function createManagerServer({
   }
 
   const pageRoot = pageDir ? fs.realpathSync.native(pageDir) : null;
-  const webIndex = pageRoot ? fs.realpathSync.native(path.join(webDir, 'index.html')) : null;
+  const webRoot = pageRoot ? fs.realpathSync.native(webDir) : null;
+  const webIndex = pageRoot ? fs.realpathSync.native(path.join(webRoot, 'index.html')) : null;
 
   function pageFile(rel, done) {
     fs.realpath.native(path.join(pageRoot, rel), (err, real) => {
@@ -341,7 +342,7 @@ export function createManagerServer({
     pageFile(rel, (own) => {
       if (own) return serveFile(req, res, own, { name: rel });
       fs.realpath.native(file, (err, real) => {
-        if (real === webIndex) return serveFile(req, res, null);
+        if (!err && (real === webIndex || !insidePage(webRoot, real))) return serveFile(req, res, null);
         fs.stat(file, (statErr, stat) => {
           if ((!statErr && stat.isFile()) || path.extname(rel)) return serveFile(req, res, file);
           pageFile('index.html', (index) => serveFile(req, res, index, { name: 'index.html' }));
