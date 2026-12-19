@@ -172,7 +172,7 @@ export function createManagerServer({
   host = '127.0.0.1',
   port = 0,
   webDir,
-  pageDir = null,
+  page = null,
   version = '0.0.0',
   selfUpdate = null,
   extraHosts = [],
@@ -266,9 +266,7 @@ export function createManagerServer({
     res.end(payload);
   }
 
-  const pageRoot = pageDir;
-  const webRoot = pageRoot ? fs.realpathSync.native(webDir) : null;
-  const webIndex = pageRoot ? fs.realpathSync.native(path.join(webRoot, 'index.html')) : null;
+  const { root: pageRoot = null, webRoot = null, webIndex = null } = page || {};
 
   function pageFile(root, rel, done) {
     fs.realpath.native(path.join(root, rel), (err, real) => {

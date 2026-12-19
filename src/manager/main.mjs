@@ -94,6 +94,14 @@ export function resolvePageDir(env = process.env, warn = console.warn) {
   return dir;
 }
 
+export function resolvePage(webDir, env = process.env, warn = console.warn) {
+  if (!env[PAGE_DIR_VAR]) return null;
+  const webRoot = fs.realpathSync.native(webDir);
+  const webIndex = fs.realpathSync.native(path.join(webRoot, 'index.html'));
+  const root = resolvePageDir(env, warn);
+  return root && { root, webRoot, webIndex };
+}
+
 /**
  * `version`, `packageFile`, `github` (GitHub's URLs and client id), `autostart`, `boot` and `execPath` (the Node.js whose folders join PATH) stand in for the real ones in tests.
  * `supervised`: started by the Linux boot service, so systemd starts the next manager after a restart.
@@ -104,12 +112,12 @@ export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, 
   loadPty();
   const remoteSettings = loadRemoteAccess(paths.remoteAccess);
   ensureDataDir();
-  const pageDir = resolvePageDir();
+  const webDir = path.join(rootDir, 'web');
+  const page = resolvePage(webDir);
   const token = loadOrCreateToken();
   const baseEnv = await addRuntimePaths(await resolveBaseEnv(), { execPath });
   const environment = new Environment({ env: baseEnv });
   const remoteAccess = new RemoteAccess({ file: paths.remoteAccess, env: baseEnv, loaded: remoteSettings, ...remoteOptions });
-  const webDir = path.join(rootDir, 'web');
   // The hooks in examples/ call `agent-guild-report` by name; these shims
   // make that name resolve inside every session. Regenerated at each start
   // because the Node.js path can change between runs.
@@ -242,7 +250,7 @@ export async function startManager({ port = resolvePort(), host = DEFAULT_HOST, 
     host,
     port,
     webDir,
-    pageDir,
+    page,
     version,
     selfUpdate,
     extraHosts: remoteSettings.config.access.hosts,

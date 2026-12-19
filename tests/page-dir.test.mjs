@@ -7,7 +7,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createManagerServer } from '../src/manager/server.mjs';
-import { resolvePageDir, PAGE_DIR_VAR } from '../src/manager/main.mjs';
+import { resolvePage, resolvePageDir, PAGE_DIR_VAR } from '../src/manager/main.mjs';
 
 const webDir = fileURLToPath(new URL('../web', import.meta.url));
 
@@ -41,10 +41,12 @@ function deepFolder(dir) {
   return { parent, remove };
 }
 
-async function serve(t, options) {
+async function serve(t, { pageDir, ...options }) {
   const manager = Object.assign(new EventEmitter(), { list: () => [], refreshMultiplexers: async () => {} });
   const registry = Object.assign(new EventEmitter(), { warnings: [] });
-  const api = createManagerServer({ manager, registry, token: 't', webDir, ...options });
+  const web = options.webDir || webDir;
+  const page = pageDir ? { root: pageDir, webRoot: fs.realpathSync.native(web), webIndex: fs.realpathSync.native(path.join(web, 'index.html')) } : null;
+  const api = createManagerServer({ manager, registry, token: 't', webDir, page, ...options });
   await api.listen();
   t.after(() => api.close());
   return (route) => fetch(`${api.url}${route}`);
@@ -172,22 +174,35 @@ test('a file whose real path cannot be found is not served from either folder', 
   }
 });
 
-test('a page folder replaced after it was accepted serves nothing of what replaced it', { timeout: 10000 }, async (t) => {
-  const dir = page(t), moved = `${dir}-moved`;
-  const other = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'guild-page-other-'));
-  t.after(() => { for (const folder of [moved, other]) fs.rmSync(folder, { recursive: true, force: true }); });
-  fs.writeFileSync(path.join(other, 'index.html'), '<!doctype html><title>Replacement</title>');
-  fs.writeFileSync(path.join(other, 'secret.txt'), 'replacement');
-  fs.mkdirSync(path.join(other, 'assets'));
-  fs.writeFileSync(path.join(other, 'assets', 'app.js'), 'replacement');
-  fs.renameSync(dir, moved);
-  fs.symlinkSync(other, dir, process.platform === 'win32' ? 'junction' : 'dir');
-  const get = await serve(t, { pageDir: dir });
-  for (const route of ['/', '/index.html', '/secret.txt', '/assets/app.js', '/tools/claude']) {
-    assert.equal((await get(route)).status, 404, route);
-  }
-  assert.equal((await get('/glasses.html')).status, 200);
-  assert.equal((await get('/videos.json')).status, 200);
+test('a page folder replaced by a link after it was accepted is not served, and what it lacks comes only from the folder Agent Guild had', { timeout: 10000 }, async (t) => {
+  const kind = process.platform === 'win32' ? 'junction' : 'dir';
+  const folder = (dir, text) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.html'), `<!doctype html><title>${text}</title>`);
+    fs.writeFileSync(path.join(dir, 'icon.txt'), text);
+  };
+  const replaced = async (web, own) => {
+    const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'guild-page-swap-'));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const pageDir = path.join(base, 'page'), webFolder = path.join(base, web), other = path.join(base, 'other'), home = path.join(base, 'home');
+    folder(pageDir, 'page');
+    folder(webFolder, own);
+    for (const dir of [other, path.join(other, 'web')]) {
+      folder(dir, 'replacement');
+      fs.writeFileSync(path.join(dir, 'secret.txt'), 'replacement');
+    }
+    fs.mkdirSync(home);
+    const found = resolvePage(webFolder, { AGENT_GUILD_HOME: home, [PAGE_DIR_VAR]: pageDir }, () => {});
+    assert.equal(found.root, pageDir);
+    fs.renameSync(pageDir, `${pageDir}-moved`);
+    fs.symlinkSync(other, pageDir, kind);
+    const get = await serve(t, { webDir: webFolder, page: found });
+    for (const route of ['/', '/index.html', '/secret.txt', '/tools/claude']) assert.equal((await get(route)).status, 404, `${web}: ${route}`);
+    return get('/icon.txt');
+  };
+  assert.equal(await (await replaced('web', 'web')).text(), 'web');
+  assert.equal((await replaced('page', 'page')).status, 404);
+  assert.equal((await replaced(path.join('page', 'web'), 'web')).status, 404);
 });
 
 test('hidden files and folders in the other page are not served', { timeout: 10000 }, async (t) => {
